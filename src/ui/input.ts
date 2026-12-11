@@ -1,0 +1,64 @@
+import type { PixelViewport } from '../render/viewport';
+
+export interface InputCallbacks {
+  onPointerMove: (x: number, y: number) => void;
+  onPointerDown: (x: number, y: number) => void;
+  onPointerUp: () => void;
+  onWheel: (deltaY: number) => void;
+  onKeyDown: (key: string) => void;
+}
+
+export function attachInput(viewport: PixelViewport, callbacks: InputCallbacks): () => void {
+  const { canvas } = viewport;
+
+  const handlePointerMove = (e: PointerEvent) => {
+    const pos = viewport.clientToLogical(e.clientX, e.clientY);
+    callbacks.onPointerMove(pos.x, pos.y);
+  };
+
+  const handlePointerDown = (e: PointerEvent) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    canvas.setPointerCapture?.(e.pointerId);
+    const pos = viewport.clientToLogical(e.clientX, e.clientY);
+    callbacks.onPointerDown(pos.x, pos.y);
+  };
+
+  const handlePointerUp = (e: PointerEvent) => {
+    if (canvas.hasPointerCapture?.(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
+    }
+    callbacks.onPointerUp();
+  };
+
+  const handleWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    callbacks.onWheel(e.deltaY);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.repeat) return;
+    callbacks.onKeyDown(e.key);
+  };
+
+  const handleResize = () => viewport.resize();
+
+  canvas.addEventListener('pointermove', handlePointerMove);
+  canvas.addEventListener('pointerdown', handlePointerDown);
+  window.addEventListener('pointerup', handlePointerUp);
+  window.addEventListener('pointercancel', handlePointerUp);
+  canvas.addEventListener('wheel', handleWheel, { passive: false });
+  window.addEventListener('keydown', handleKeyDown);
+  window.addEventListener('resize', handleResize);
+  document.addEventListener('fullscreenchange', handleResize);
+
+  return () => {
+    canvas.removeEventListener('pointermove', handlePointerMove);
+    canvas.removeEventListener('pointerdown', handlePointerDown);
+    window.removeEventListener('pointerup', handlePointerUp);
+    window.removeEventListener('pointercancel', handlePointerUp);
+    canvas.removeEventListener('wheel', handleWheel);
+    window.removeEventListener('keydown', handleKeyDown);
+    window.removeEventListener('resize', handleResize);
+    document.removeEventListener('fullscreenchange', handleResize);
+  };
+}
