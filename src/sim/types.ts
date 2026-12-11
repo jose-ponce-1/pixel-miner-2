@@ -1,4 +1,6 @@
-export type StratumId = 1 | 2 | 3 | 4;
+export type StratumId = 1 | 2 | 3 | 4 | 5;
+
+export type SubLevel = 1 | 2 | 3;
 
 export type BlockType =
   | 'empty'
@@ -26,7 +28,8 @@ export type NodeId =
   | 'N11'
   | 'N12'
   | 'N13'
-  | 'N14';
+  | 'N14'
+  | 'N15';
 
 export type GeodeEffect = 'gems' | 'air' | 'frenzy' | 'quake';
 
@@ -41,6 +44,7 @@ export interface Tile {
   detonating: boolean;
   sweetSpot: boolean;
   hitCount: number;
+  variant: 0 | 1 | 2;
 }
 
 export interface PendingExplosion {
@@ -61,6 +65,7 @@ export interface SeismicCharge {
   maxTimer: number;
 }
 
+/** Drone coordinates (x, y, vx, vy) are in tile-space units (0..cols, 0..rows). */
 export interface Drone {
   id: number;
   x: number;
@@ -148,6 +153,7 @@ export type SimEvent =
   | {
       type: 'gate_open';
       stratum: StratumId;
+      subLevel: SubLevel;
     }
   | {
       type: 'stratum_complete';
@@ -162,7 +168,9 @@ export type SimEvent =
   | {
       type: 'descend';
       fromStratum: StratumId;
+      fromSubLevel: SubLevel;
       toStratum: StratumId;
+      toSubLevel: SubLevel;
       energyRestored: number;
       multiplier: number;
     }
@@ -182,6 +190,7 @@ export type SimEvent =
 export interface RunSummary {
   outcome: 'extract' | 'collapse' | 'victory';
   stratumReached: StratumId;
+  subLevelReached: SubLevel;
   descents: number;
   bag: number;
   multiplier: number;
@@ -194,7 +203,10 @@ export interface RunSummary {
 
 export interface RunState {
   tiles: Tile[];
+  cols: number;
+  rows: number;
   stratum: StratumId;
+  subLevel: SubLevel;
   descents: number;
   stability: number;
   maxStability: number;
@@ -238,14 +250,17 @@ export interface GameStats {
 }
 
 export interface PersistentState {
-  saveVersion: 1;
+  saveVersion: 2;
   credits: number;
   upgrades: Record<NodeId, number>;
   strataCompleted: Record<StratumId, boolean>;
+  maxDepthUnlocked: number;
   maxStratumUnlocked: StratumId;
   selectedStartStratum: StratumId;
+  selectedStartSubLevel: SubLevel;
   coreDefeated: boolean;
   overdriveEnabled: boolean;
+  autoMineEnabled: boolean;
   muted: boolean;
   stats: GameStats;
   lastRunSummary: RunSummary | null;

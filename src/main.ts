@@ -1,8 +1,16 @@
+import '@fontsource/chakra-petch/700.css';
 import { PixelViewport } from './render/viewport';
 import { GameController } from './ui/controller';
 import { attachInput } from './ui/input';
 
-function bootstrap(): void {
+async function bootstrap(): Promise<void> {
+  if (document.fonts?.ready) {
+    await Promise.race([
+      document.fonts.ready,
+      new Promise<void>((resolve) => window.setTimeout(resolve, 350)),
+    ]);
+  }
+
   const canvas = document.getElementById('game-canvas');
   if (!(canvas instanceof HTMLCanvasElement)) {
     throw new Error('Elemento #game-canvas no encontrado.');
@@ -17,6 +25,7 @@ function bootstrap(): void {
     onPointerUp: () => controller.onPointerUp(),
     onWheel: (deltaY) => controller.onWheel(deltaY),
     onKeyDown: (key) => controller.onKeyDown(key),
+    onVisibilityChange: (hidden) => controller.onVisibilityChange(hidden),
   });
 
   let lastMs = performance.now();
@@ -31,4 +40,4 @@ function bootstrap(): void {
   window.requestAnimationFrame(frame);
 }
 
-bootstrap();
+void bootstrap();

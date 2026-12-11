@@ -1,6 +1,7 @@
 import {
   assignSweetSpots,
   generateBoard,
+  getSanctuaryBounds,
   inBounds,
   isSanctuaryCell,
   tileIndex,
@@ -11,15 +12,17 @@ import {
   CORE_MAX_HP,
   CORE_PULSE_INTERVAL,
   CORE_VICTORY_DELAY,
-  GATE_QUOTA,
   GRID_COLS,
   GRID_ROWS,
   MAX_ACTIVE_CHARGES,
   TOOLS,
+  TOTAL_DEPTHS,
   UPGRADE_NODES,
   VOLATILE_FUSE_TIME,
+  getSubLevelModifier,
 } from './catalog';
 import {
+  blasterRadius,
   blockMaxHp,
   blockValue,
   canBuyNode,
@@ -31,15 +34,17 @@ import {
   descentRecoveryRatio,
   droneStats,
   explosionRadius,
+  fromDepthIndex,
   getNodeCost,
-  hpBase,
   isToolUnlocked,
   maxStability,
   passiveDrain,
   playerBaseDamage,
   salvageFactor,
   speedMultiplier,
+  toDepthIndex,
   unstableMitigation,
+  volatileExplosionDamage,
 } from './economy';
 import { PRNG } from './prng';
 import type {
@@ -54,13 +59,14 @@ import type {
   RunSummary,
   SimEvent,
   StratumId,
+  SubLevel,
   Tile,
   ToolId,
 } from './types';
 
 export function createInitialPersistent(): PersistentState {
   return {
-    saveVersion: 1,
+    saveVersion: 2,
     credits: 0,
     upgrades: {
       N01: 0,
@@ -77,17 +83,22 @@ export function createInitialPersistent(): PersistentState {
       N12: 0,
       N13: 0,
       N14: 0,
+      N15: 0,
     },
     strataCompleted: {
       1: false,
       2: false,
       3: false,
       4: false,
+      5: false,
     },
+    maxDepthUnlocked: 1,
     maxStratumUnlocked: 1,
     selectedStartStratum: 1,
+    selectedStartSubLevel: 1,
     coreDefeated: false,
     overdriveEnabled: false,
+    autoMineEnabled: false,
     muted: false,
     stats: {
       playTimeSec: 0,
@@ -100,14 +111,14 @@ export function createInitialPersistent(): PersistentState {
   };
 }
 
-function spawnDrones(persistent: PersistentState): Drone[] {
+function spawnDrones(persistent: PersistentState, cols: number, rows: number): Drone[] {
   const { count } = droneStats(persistent);
   const drones: Drone[] = [];
   for (let i = 0; i < count; i++) {
     drones.push({
       id: i + 1,
-      x: 176 + (i - 1) * 48,
-      y: 112 + (i % 2 === 0 ? -24 : 24),
+      x: cols / 2 + (i - 1) * 1.5,
+      y: rows / 2 + (i % 2 === 0 ? -1.5 : 1.5),
       vx: 0,
       vy: 0,
       targetCol: -1,
@@ -122,19 +133,29 @@ export function startRun(
   persistent: PersistentState,
   stratum: StratumId,
   seed: number,
-  preferredTool: ToolId = 'pickaxe'
+  preferredTool: ToolId = 'pickaxe',
+  subLevel: SubLevel = 1
 ): RunState {
   const prng = new PRNG(seed);
-  const safeStratum = (stratum <= persistent.maxStratumUnlocked
-    ? stratum
-    : persistent.maxStratumUnlocked) as StratumId;
-  const board = generateBoard(safeStratum, persistent, prng);
+  const maxAllowedDepth = Math.max(
+    persistent.maxDepthUnlocked,
+    toDepthIndex(persistent.maxStratumUnlocked, 1)
+  );
+  const requestedDepth = toDepthIndex(stratum, subLevel);
+  const safeDepth = Math.min(requestedDepth, maxAllowedDepth);
+  const { stratum: safeStratum, subLevel: safeSubLevel } = fromDepthIndex(safeDepth);
+
+  const board = generateBoard(safeStratum, persistent, prng, safeSubLevel);
   const maxE = maxStability(persistent);
   const activeTool = isToolUnlocked(preferredTool, persistent) ? preferredTool : 'pickaxe';
+  const isFinalSanctuary = safeStratum === 5 && safeSubLevel === 3;
 
   return {
     tiles: board.tiles,
+    cols: board.cols,
+    rows: board.rows,
     stratum: safeStratum,
+    subLevel: safeSubLevel,
     descents: 0,
     stability: maxE,
     maxStability: maxE,
@@ -148,12 +169,12 @@ export function startRun(
     sweetSpotTimer: 2.5,
     corePulseTimer: CORE_PULSE_INTERVAL,
     coreHp: board.coreHp,
-    coreMaxHp: safeStratum === 4 ? CORE_MAX_HP : 0,
+    coreMaxHp: isFinalSanctuary ? CORE_MAX_HP : 0,
     anchorsAlive: board.anchorsAlive,
     charges: [],
     nextChargeId: 1,
     pendingExplosions: [],
-    drones: spawnDrones(persistent),
+    drones: spawnDrones(persistent, board.cols, board.rows),
     activeTool,
     lastPointerCol: null,
     lastPointerRow: null,
@@ -198,20 +219,22 @@ export function buyUpgrade(
 }
 
 function getTile(run: RunState, col: number, row: number): Tile | null {
-  if (!inBounds(col, row)) return null;
-  return run.tiles[tileIndex(col, row)];
+  if (!inBounds(col, row, run.cols, run.rows)) return null;
+  return run.tiles[tileIndex(col, row, run.cols)];
 }
 
 function checkGateOpen(run: RunState, events: SimEvent[]): void {
   if (run.gateOpen) return;
   if (run.totalBreakable <= 0) return;
-  const quotaMet = run.clearedCount / run.totalBreakable >= GATE_QUOTA;
-  if (run.stratum < 4 && quotaMet) {
+  const quota = getSubLevelModifier(run.stratum, run.subLevel).gateQuota;
+  const quotaMet = run.clearedCount / run.totalBreakable >= quota;
+  const isFinalSanctuary = run.stratum === 5 && run.subLevel === 3;
+  if (!isFinalSanctuary && quotaMet) {
     run.gateOpen = true;
-    events.push({ type: 'gate_open', stratum: run.stratum });
-  } else if (run.stratum === 4 && quotaMet && run.anchorsAlive === 0) {
+    events.push({ type: 'gate_open', stratum: run.stratum, subLevel: run.subLevel });
+  } else if (isFinalSanctuary && quotaMet && run.anchorsAlive === 0) {
     run.gateOpen = true;
-    events.push({ type: 'gate_open', stratum: 4 });
+    events.push({ type: 'gate_open', stratum: 5, subLevel: 3 });
   }
 }
 
@@ -222,33 +245,35 @@ function applyGeodeEffect(
   prng: PRNG,
   events: SimEvent[]
 ): void {
-  const power = 1 + 0.3 * persistent.upgrades.N13;
+  const power = 1 + 0.25 * persistent.upgrades.N13;
   const effects: GeodeEffect[] = ['gems', 'air', 'frenzy', 'quake'];
   const effect = prng.pick(effects);
 
   if (effect === 'gems') {
-    const bonus = Math.round(blockValue(run.stratum, 'rock', persistent) * 24 * power);
+    const bonus = Math.round(
+      blockValue(run.stratum, 'rock', persistent, false, run.subLevel) * 12 * power
+    );
     run.bag += bonus;
     events.push({ type: 'geode', col: tile.col, row: tile.row, effect, amount: bonus });
     return;
   }
 
   if (effect === 'air') {
-    const heal = Math.round(run.maxStability * 0.25 * power);
+    const heal = Math.round(run.maxStability * Math.min(0.22, 0.12 * power));
     run.stability = Math.min(run.maxStability, run.stability + heal);
     events.push({ type: 'geode', col: tile.col, row: tile.row, effect, amount: heal });
     return;
   }
 
   if (effect === 'frenzy') {
-    const duration = 6 * power;
+    const duration = 5.0 * power;
     run.frenzyTimer = Math.max(run.frenzyTimer, duration);
     events.push({ type: 'geode', col: tile.col, row: tile.row, effect, amount: duration });
     return;
   }
 
-  // quake: -50% HP (escalado hasta 80%) en 5x5
-  const ratio = Math.min(0.85, 0.5 * power);
+  // quake: -45% HP (escalado hasta 75%) en 5x5
+  const ratio = Math.min(0.75, 0.45 * power);
   let hitCount = 0;
   for (let dr = -2; dr <= 2; dr++) {
     for (let dc = -2; dc <= 2; dc++) {
@@ -277,7 +302,7 @@ function damageTile(
 ): boolean {
   if (tile.type === 'empty') return false;
 
-  // Protección del Núcleo y Anclajes en Estrato 4
+  // Protección del Núcleo y Anclajes en Zona 5-3
   if (tile.type === 'anchor' && persistent.upgrades.N14 < 1) {
     events.push({ type: 'core_deflect', col: tile.col, row: tile.row, reason: 'locked' });
     return false;
@@ -330,7 +355,7 @@ function damageTile(
       }
     }
     if (run.coreHp <= 0 && run.coreVictoryTimer === null) {
-      const coreCredits = blockValue(4, 'core', persistent);
+      const coreCredits = blockValue(5, 'core', persistent, false, 3);
       run.bag += coreCredits;
       run.blocksBrokenThisRun += 4;
       for (const t of run.tiles) {
@@ -363,7 +388,7 @@ function damageTile(
 
   if (blockType === 'anchor') {
     run.anchorsAlive = Math.max(0, run.anchorsAlive - 1);
-    const val = blockValue(4, 'anchor', persistent);
+    const val = blockValue(5, 'anchor', persistent, false, 3);
     run.bag += val;
     run.blocksBrokenThisRun++;
     events.push({
@@ -406,7 +431,7 @@ function damageTile(
   }
 
   // Valor del bloque
-  let val = blockValue(run.stratum, blockType, persistent, cleanUnstable);
+  let val = blockValue(run.stratum, blockType, persistent, cleanUnstable, run.subLevel);
   if (source === 'explosion') {
     const cMult = chainMultiplier(chainStep, persistent.upgrades.N07);
     val = Math.round(val * cMult);
@@ -446,7 +471,7 @@ function damageTile(
       timer: nextChain > 1 ? CHAIN_FUSE_TIME : VOLATILE_FUSE_TIME,
       chainStep: nextChain,
       radius: explosionRadius(persistent.upgrades.N07),
-      damage: Math.round(2.5 * hpBase(run.stratum)),
+      damage: volatileExplosionDamage(run.stratum, persistent, run.subLevel),
       source: 'explosion',
     });
   } else if (blockType === 'geode') {
@@ -529,14 +554,14 @@ function handlePlayerTool(
       run.pickaxeStreak++;
     }
 
-    const guaranteedFourth = run.pickaxeStreak >= 4 && target.type !== 'unstable';
-    if (guaranteedFourth) {
+    const guaranteedFifth = run.pickaxeStreak >= 5 && target.type !== 'unstable';
+    if (guaranteedFifth) {
       run.pickaxeStreak = 0;
     }
 
     const isCrit =
       target.type !== 'unstable' &&
-      (target.sweetSpot || guaranteedFourth || prng.chance(critChance(persistent)));
+      (target.sweetSpot || guaranteedFifth || prng.chance(critChance(persistent)));
     const mult = isCrit ? critMultiplier(persistent) : 1.0;
     damageTile(
       run,
@@ -582,7 +607,7 @@ function handlePlayerTool(
 
   // blaster: Lanzacargas Sísmicas
   if (run.charges.length >= MAX_ACTIVE_CHARGES) return;
-  if (!inBounds(col, row)) return;
+  if (!inBounds(col, row, run.cols, run.rows)) return;
   const alreadyHere = run.charges.some((c) => c.col === col && c.row === row);
   if (alreadyHere) return;
 
@@ -623,10 +648,15 @@ function triggerExplosion(
     source,
   });
 
+  let coreHitThisBlast = false;
   for (let dr = -radius; dr <= radius; dr++) {
     for (let dc = -radius; dc <= radius; dc++) {
       const target = getTile(run, col + dc, row + dr);
       if (!target || target.type === 'empty') continue;
+      if (target.type === 'core') {
+        if (coreHitThisBlast) continue;
+        coreHitThisBlast = true;
+      }
       damageTile(run, persistent, target, damage, source, false, chainStep, prng, events);
     }
   }
@@ -668,10 +698,10 @@ function findDroneTarget(run: RunState, persistent: PersistentState, drone: Dron
       }
     }
 
-    const tx = tile.col * 16 + 8;
-    const ty = tile.row * 16 + 8;
+    const tx = tile.col + 0.5;
+    const ty = tile.row + 0.5;
     const dist = Math.hypot(tx - drone.x, ty - drone.y);
-    const score = priority - dist * 0.12;
+    const score = priority - dist * 1.8;
     if (score > bestScore) {
       bestScore = score;
       bestTile = tile;
@@ -690,7 +720,7 @@ function stepDrones(
 ): void {
   if (run.drones.length === 0) return;
   const stats = droneStats(persistent);
-  const moveSpeed = 120 * (1 + 0.25 * persistent.upgrades.N10) * speedMultiplier(persistent);
+  const moveSpeed = 6.2 * (1 + 0.14 * persistent.upgrades.N10) * speedMultiplier(persistent);
 
   for (const drone of run.drones) {
     drone.attackCooldown = Math.max(0, drone.attackCooldown - dt);
@@ -704,13 +734,13 @@ function stepDrones(
     drone.targetCol = target.col;
     drone.targetRow = target.row;
 
-    const tx = target.col * 16 + 8;
-    const ty = target.row * 16 + 8;
+    const tx = target.col + 0.5;
+    const ty = target.row + 0.5;
     const dx = tx - drone.x;
     const dy = ty - drone.y;
     const dist = Math.hypot(dx, dy);
 
-    if (dist > 6) {
+    if (dist > 0.35) {
       const step = Math.min(dist, moveSpeed * dt);
       drone.vx = (dx / dist) * moveSpeed;
       drone.vy = (dy / dist) * moveSpeed;
@@ -723,7 +753,7 @@ function stepDrones(
         drone.attackCooldown = 1 / stats.hitsPerSec;
         const wasAlive = target.type !== 'empty';
         damageTile(run, persistent, target, stats.damage, 'drone', false, 1, prng, events);
-        // Protocolo Catalizador: si rompe un bloque aplica 50% de daño en cruz (+)
+        // Protocolo Catalizador: si rompe un bloque aplica 35% de daño en cruz (+)
         if (stats.catalyst && wasAlive && target.type === 'empty') {
           for (const [dc, dr] of [
             [1, 0],
@@ -733,7 +763,7 @@ function stepDrones(
           ]) {
             const adj = getTile(run, target.col + dc, target.row + dr);
             if (adj && adj.type !== 'empty') {
-              damageTile(run, persistent, adj, stats.damage * 0.5, 'drone', false, 1, prng, events);
+              damageTile(run, persistent, adj, stats.damage * 0.35, 'drone', false, 1, prng, events);
             }
           }
         }
@@ -742,8 +772,8 @@ function stepDrones(
   }
 }
 
-function stepCorePulse(run: RunState, persistent: PersistentState, dt: number, prng: PRNG, events: SimEvent[]): void {
-  if (run.stratum !== 4 || run.coreHp <= 0) return;
+function stepCorePulse(run: RunState, _persistent: PersistentState, dt: number, prng: PRNG, events: SimEvent[]): void {
+  if (run.stratum !== 5 || run.subLevel !== 3 || run.coreHp <= 0) return;
   run.corePulseTimer -= dt;
   if (run.corePulseTimer > 0) return;
   run.corePulseTimer = CORE_PULSE_INTERVAL;
@@ -755,27 +785,27 @@ function stepCorePulse(run: RunState, persistent: PersistentState, dt: number, p
     const chosen = rockTiles.splice(idx, 1)[0];
     chosen.type = 'unstable';
     const ratio = chosen.hp / Math.max(1, chosen.maxHp);
-    chosen.maxHp = blockMaxHp(4, 'unstable');
+    chosen.maxHp = blockMaxHp(5, 'unstable', 3);
     chosen.hp = Math.max(1, Math.round(chosen.maxHp * ratio));
     chosen.sweetSpot = false;
     affected++;
   }
 
-  // Recargar hasta 2 celdas vacías cerca del santuario como vetas explosivas
+  const bounds = getSanctuaryBounds(run.cols, run.rows);
   const emptyNearSanctuary = run.tiles.filter(
     (t) =>
       t.type === 'empty' &&
-      !isSanctuaryCell(t.col, t.row) &&
-      t.col >= 7 &&
-      t.col <= 14 &&
-      t.row >= 3 &&
-      t.row <= 10
+      !isSanctuaryCell(t.col, t.row, run.cols, run.rows) &&
+      t.col >= bounds.left - 2 &&
+      t.col <= bounds.right + 2 &&
+      t.row >= bounds.top - 2 &&
+      t.row <= bounds.bottom + 2
   );
   for (let i = 0; i < 2 && emptyNearSanctuary.length > 0; i++) {
     const idx = prng.int(0, emptyNearSanctuary.length - 1);
     const chosen = emptyNearSanctuary.splice(idx, 1)[0];
     chosen.type = 'volatile';
-    chosen.maxHp = blockMaxHp(4, 'volatile');
+    chosen.maxHp = blockMaxHp(5, 'volatile', 3);
     chosen.hp = chosen.maxHp;
     chosen.detonating = false;
     run.clearedCount = Math.max(0, run.clearedCount - 1);
@@ -792,20 +822,29 @@ function finalizeRun(
   events: SimEvent[]
 ): RunSummary {
   const newlyCompletedStrata: StratumId[] = [];
-  if (run.gateOpen && !persistent.strataCompleted[run.stratum]) {
-    persistent.strataCompleted[run.stratum] = true;
-    newlyCompletedStrata.push(run.stratum);
-    events.push({ type: 'stratum_complete', stratum: run.stratum });
-    if (run.stratum < 4 && persistent.maxStratumUnlocked < run.stratum + 1) {
-      persistent.maxStratumUnlocked = (run.stratum + 1) as StratumId;
+  if (run.gateOpen) {
+    if (run.subLevel === 3 && !persistent.strataCompleted[run.stratum]) {
+      persistent.strataCompleted[run.stratum] = true;
+      newlyCompletedStrata.push(run.stratum);
+      events.push({ type: 'stratum_complete', stratum: run.stratum });
+    }
+    const nextDepth = Math.min(TOTAL_DEPTHS, toDepthIndex(run.stratum, run.subLevel) + 1);
+    if (nextDepth > persistent.maxDepthUnlocked) {
+      persistent.maxDepthUnlocked = nextDepth;
+      const next = fromDepthIndex(nextDepth);
+      if (persistent.maxStratumUnlocked < next.stratum) {
+        persistent.maxStratumUnlocked = next.stratum;
+      }
     }
   }
   if (outcome === 'victory') {
-    if (!persistent.strataCompleted[4]) {
-      persistent.strataCompleted[4] = true;
-      newlyCompletedStrata.push(4);
-      events.push({ type: 'stratum_complete', stratum: 4 });
+    if (!persistent.strataCompleted[5]) {
+      persistent.strataCompleted[5] = true;
+      newlyCompletedStrata.push(5);
+      events.push({ type: 'stratum_complete', stratum: 5 });
     }
+    persistent.maxDepthUnlocked = TOTAL_DEPTHS;
+    persistent.maxStratumUnlocked = 5;
     persistent.coreDefeated = true;
   }
 
@@ -822,6 +861,7 @@ function finalizeRun(
   const summary: RunSummary = {
     outcome,
     stratumReached: run.stratum,
+    subLevelReached: run.subLevel,
     descents: run.descents,
     bag: run.bag,
     multiplier: mult,
@@ -862,46 +902,61 @@ export function descendRun(
   seed: number
 ): { descended: boolean; events: SimEvent[] } {
   const events: SimEvent[] = [];
-  if (run.ended || !run.gateOpen || run.stratum >= 4) {
+  if (run.ended || !run.gateOpen || (run.stratum === 5 && run.subLevel === 3)) {
     return { descended: false, events };
   }
 
   const fromStratum = run.stratum;
-  if (!persistent.strataCompleted[fromStratum]) {
+  const fromSubLevel = run.subLevel;
+  const currentDepth = toDepthIndex(fromStratum, fromSubLevel);
+  const nextDepth = Math.min(TOTAL_DEPTHS, currentDepth + 1);
+  const { stratum: nextStratum, subLevel: nextSubLevel } = fromDepthIndex(nextDepth);
+
+  if (fromSubLevel === 3 && !persistent.strataCompleted[fromStratum]) {
     persistent.strataCompleted[fromStratum] = true;
     events.push({ type: 'stratum_complete', stratum: fromStratum });
   }
-  const nextStratum = (fromStratum + 1) as StratumId;
+  if (persistent.maxDepthUnlocked < nextDepth) {
+    persistent.maxDepthUnlocked = nextDepth;
+  }
   if (persistent.maxStratumUnlocked < nextStratum) {
     persistent.maxStratumUnlocked = nextStratum;
   }
 
   const newMaxE = maxStability(persistent);
-  const recovery = Math.round(newMaxE * descentRecoveryRatio(persistent.upgrades.N04));
+  const recovery = Math.round(
+    newMaxE * descentRecoveryRatio(persistent.upgrades.N04, run.descents)
+  );
   run.maxStability = newMaxE;
   run.stability = Math.min(newMaxE, run.stability + recovery);
   run.stratum = nextStratum;
+  run.subLevel = nextSubLevel;
   run.descents += 1;
 
   const prng = new PRNG(seed);
-  const board = generateBoard(nextStratum, persistent, prng);
+  const board = generateBoard(nextStratum, persistent, prng, nextSubLevel);
+  const isFinalSanctuary = nextStratum === 5 && nextSubLevel === 3;
   run.tiles = board.tiles;
+  run.cols = board.cols;
+  run.rows = board.rows;
   run.clearedCount = 0;
   run.totalBreakable = board.totalBreakable;
   run.gateOpen = false;
   run.coreHp = board.coreHp;
-  run.coreMaxHp = nextStratum === 4 ? CORE_MAX_HP : 0;
+  run.coreMaxHp = isFinalSanctuary ? CORE_MAX_HP : 0;
   run.anchorsAlive = board.anchorsAlive;
   run.corePulseTimer = CORE_PULSE_INTERVAL;
   run.charges = [];
   run.pendingExplosions = [];
-  run.drones = spawnDrones(persistent);
+  run.drones = spawnDrones(persistent, board.cols, board.rows);
 
   const mult = descentMultiplier(run.descents, persistent.upgrades.N04);
   events.push({
     type: 'descend',
     fromStratum,
+    fromSubLevel,
     toStratum: nextStratum,
+    toSubLevel: nextSubLevel,
     energyRestored: recovery,
     multiplier: mult,
   });
@@ -942,11 +997,12 @@ export function stepRun(
   run.sweetSpotTimer -= clampedDt;
   if (run.sweetSpotTimer <= 0) {
     run.sweetSpotTimer = 2.5;
-    assignSweetSpots(run.tiles, 3, prng);
+    const sweetCount = Math.max(2, Math.round((run.cols * run.rows) / 60));
+    assignSweetSpots(run.tiles, sweetCount, prng);
   }
 
   // Drenaje pasivo
-  run.stability = Math.max(0, run.stability - passiveDrain(run.stratum) * clampedDt);
+  run.stability = Math.max(0, run.stability - passiveDrain(run.stratum, run.subLevel) * clampedDt);
 
   // Herramienta del jugador
   handlePlayerTool(run, persistent, input, prng, events);
@@ -958,7 +1014,7 @@ export function stepRun(
     if (c.timer <= 0) {
       run.charges.splice(i, 1);
       const dmg = playerBaseDamage(persistent) * TOOLS.blaster.damageMult;
-      const rad = explosionRadius(persistent.upgrades.N07) + (persistent.upgrades.N07 >= 4 ? 1 : 0);
+      const rad = blasterRadius(persistent.upgrades.N07);
       triggerExplosion(run, persistent, c.col, c.row, rad, dmg, 1, 'charge', prng, events);
     }
   }
@@ -987,7 +1043,7 @@ export function stepRun(
   // Drones autónomos
   stepDrones(run, persistent, clampedDt, prng, events);
 
-  // Latido del Núcleo Cero en Estrato 4
+  // Latido del Núcleo Cero en Zona 5-3
   stepCorePulse(run, persistent, clampedDt, prng, events);
 
   // Comprobar colapso por falta de estabilidad
@@ -1011,14 +1067,18 @@ export function selectTool(run: RunState, persistent: PersistentState, toolId: T
   return true;
 }
 
-export function getExpectedQuotaBlocks(totalBreakable: number): number {
-  return Math.ceil(totalBreakable * GATE_QUOTA);
+export function getExpectedQuotaBlocks(
+  totalBreakable: number,
+  stratum: StratumId = 1,
+  subLevel: SubLevel = 1
+): number {
+  return Math.ceil(totalBreakable * getSubLevelModifier(stratum, subLevel).gateQuota);
 }
 
 export function getTileAt(run: RunState, col: number, row: number): Tile | null {
   return getTile(run, col, row);
 }
 
-export function getGridDimensions(): { cols: number; rows: number } {
-  return { cols: GRID_COLS, rows: GRID_ROWS };
+export function getGridDimensions(run?: RunState): { cols: number; rows: number } {
+  return run ? { cols: run.cols, rows: run.rows } : { cols: GRID_COLS, rows: GRID_ROWS };
 }

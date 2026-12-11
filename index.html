@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>ZERO CORE</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23fff7e6'/%3E%3Crect x='2' y='2' width='12' height='12' fill='%23df73ff'/%3E%3Crect x='4' y='4' width='8' height='8' fill='%235efcff'/%3E%3Crect x='6' y='6' width='4' height='4' fill='%23ffe047'/%3E%3C/svg%3E" />
     <style>
       *, *::before, *::after {
         box-sizing: border-box;
@@ -14,7 +15,8 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
-        background-color: #0d0b16;
+        background-color: #d6b382;
+        background: linear-gradient(180deg, #e3c598 0%, #cfa670 100%);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -27,23 +29,154 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background-color: #0d0b16;
+        background-color: #d6b382;
+        background: linear-gradient(180deg, #e3c598 0%, #cfa670 100%);
       }
       #game-canvas {
         display: block;
-        background-color: #0d0b16;
-        image-rendering: -moz-crisp-edges;
-        image-rendering: -webkit-optimize-contrast;
-        image-rendering: pixelated;
-        image-rendering: crisp-edges;
+        background-color: #d6b382;
+        box-shadow: 0 0 28px rgba(36, 18, 12, 0.22);
         touch-action: none;
-        cursor: crosshair;
+        cursor: default;
+      }
+      #import-dialog {
+        margin: auto;
+        border: none;
+        padding: 0;
+        background: transparent;
+        color: #1c0e09;
+        width: min(480px, calc(100vw - 32px));
+        max-width: calc(100vw - 32px);
+        font-family: "Chakra Petch", "Segoe UI", "Trebuchet MS", sans-serif;
+      }
+      #import-dialog:modal {
+        overscroll-behavior: contain;
+      }
+      #import-dialog::backdrop {
+        background-color: rgba(28, 14, 9, 0.56);
+        overflow: hidden;
+        overscroll-behavior: contain;
+      }
+      #import-dialog[open] {
+        display: block;
+      }
+      .import-card {
+        background: linear-gradient(180deg, #fffdf8 0%, #fff5e1 100%);
+        border: 3px solid #47281a;
+        outline: 2px solid #24120c;
+        box-shadow: 0 12px 28px rgba(36, 18, 12, 0.45);
+        padding: 18px 20px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      #import-dialog-title {
+        font-size: 18px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        color: #9c4800;
+        line-height: 1.2;
+      }
+      .import-hint {
+        font-size: 13px;
+        font-weight: 700;
+        color: #593b2a;
+        line-height: 1.35;
+      }
+      #import-json {
+        width: 100%;
+        min-height: 112px;
+        resize: vertical;
+        padding: 10px 12px;
+        background: #fffaf0;
+        border: 2px solid #47281a;
+        color: #1c0e09;
+        font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+        font-size: 12px;
+        line-height: 1.4;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+      #import-json:focus-visible {
+        outline: 2px solid #0082c8;
+        outline-offset: 1px;
+      }
+      .import-error {
+        min-height: 1.25em;
+        font-size: 12px;
+        font-weight: 700;
+        color: #8c0f2c;
+        visibility: hidden;
+      }
+      .import-error.is-visible {
+        visibility: visible;
+      }
+      .import-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .import-actions-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .dlg-btn {
+        font-family: "Chakra Petch", "Segoe UI", "Trebuchet MS", sans-serif;
+        font-size: 13px;
+        font-weight: 700;
+        padding: 7px 14px;
+        border: 2px solid #24120c;
+        cursor: pointer;
+        letter-spacing: 0.02em;
+        box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.45), inset 0 -2px 0 rgba(36, 18, 12, 0.25);
+      }
+      .dlg-btn-neutral {
+        background: #ebd2aa;
+        color: #1c0e09;
+      }
+      .dlg-btn-neutral:hover {
+        background: #f4dfc2;
+      }
+      .dlg-btn-primary {
+        background: #0e9e56;
+        color: #ffffff;
+        text-shadow: 0 1px 0 #24120c;
+      }
+      .dlg-btn-primary:hover {
+        background: #14b564;
       }
     </style>
   </head>
   <body>
     <div id="stage">
-      <canvas id="game-canvas" width="640" height="360"></canvas>
+      <canvas id="game-canvas" width="800" height="450"></canvas>
+      <dialog id="import-dialog" closedby="any" aria-labelledby="import-dialog-title">
+        <div class="import-card">
+          <h1 id="import-dialog-title">IMPORTAR PARTIDA</h1>
+          <p class="import-hint">Pega el JSON exportado de ZERO CORE para restaurar tu progreso.</p>
+          <textarea
+            id="import-json"
+            rows="6"
+            spellcheck="false"
+            autocomplete="off"
+            autofocus
+            aria-label="JSON de partida guardada"
+            aria-describedby="import-error"
+            placeholder='{"saveVersion":2,...}'
+          ></textarea>
+          <p id="import-error" class="import-error" role="status" aria-live="polite">&nbsp;</p>
+          <form method="dialog" class="import-actions">
+            <button type="button" id="import-paste-btn" class="dlg-btn dlg-btn-neutral">PEGAR</button>
+            <div class="import-actions-right">
+              <button type="submit" value="cancel" class="dlg-btn dlg-btn-neutral">CANCELAR</button>
+              <button type="button" id="import-confirm-btn" class="dlg-btn dlg-btn-primary">IMPORTAR</button>
+            </div>
+          </form>
+        </div>
+      </dialog>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

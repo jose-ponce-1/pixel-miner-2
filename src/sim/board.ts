@@ -1,49 +1,74 @@
 import {
   CORE_MAX_HP,
-  GRID_COLS,
-  GRID_ROWS,
+  MAX_GRID_COLS,
+  MAX_GRID_ROWS,
   STRATA,
+  getSubLevelModifier,
   type DistributionBlock,
 } from './catalog';
-import { blockMaxHp } from './economy';
+import { blockMaxHp, getGridDimensionsForState } from './economy';
 import { PRNG } from './prng';
-import type { BlockType, PersistentState, StratumId, Tile } from './types';
+import type { BlockType, PersistentState, StratumId, SubLevel, Tile } from './types';
 
-export const SANCTUARY_COLS = [9, 10, 11, 12] as const;
-export const SANCTUARY_ROWS = [5, 6, 7, 8] as const;
-
-export function isCoreCell(col: number, row: number): boolean {
-  return (col === 10 || col === 11) && (row === 6 || row === 7);
+export interface SanctuaryBounds {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  coreCol: number;
+  coreRow: number;
 }
 
-export function isAnchorCell(col: number, row: number): boolean {
-  return (col === 9 || col === 12) && (row === 5 || row === 8);
+export function getSanctuaryBounds(cols = MAX_GRID_COLS, rows = MAX_GRID_ROWS): SanctuaryBounds {
+  const left = Math.floor(cols / 2) - 2;
+  const top = Math.floor(rows / 2) - 2;
+  return {
+    left,
+    right: left + 3,
+    top,
+    bottom: top + 3,
+    coreCol: left + 1,
+    coreRow: top + 1,
+  };
 }
 
-export function isSanctuaryCell(col: number, row: number): boolean {
-  return col >= 9 && col <= 12 && row >= 5 && row <= 8;
+export function isCoreCell(col: number, row: number, cols = MAX_GRID_COLS, rows = MAX_GRID_ROWS): boolean {
+  const b = getSanctuaryBounds(cols, rows);
+  return (col === b.coreCol || col === b.coreCol + 1) && (row === b.coreRow || row === b.coreRow + 1);
 }
 
-export function tileIndex(col: number, row: number): number {
-  return row * GRID_COLS + col;
+export function isAnchorCell(col: number, row: number, cols = MAX_GRID_COLS, rows = MAX_GRID_ROWS): boolean {
+  const b = getSanctuaryBounds(cols, rows);
+  return (col === b.left || col === b.right) && (row === b.top || row === b.bottom);
 }
 
-export function inBounds(col: number, row: number): boolean {
-  return col >= 0 && col < GRID_COLS && row >= 0 && row < GRID_ROWS;
+export function isSanctuaryCell(col: number, row: number, cols = MAX_GRID_COLS, rows = MAX_GRID_ROWS): boolean {
+  const b = getSanctuaryBounds(cols, rows);
+  return col >= b.left && col <= b.right && row >= b.top && row <= b.bottom;
+}
+
+export function tileIndex(col: number, row: number, cols = MAX_GRID_COLS): number {
+  return row * cols + col;
+}
+
+export function inBounds(col: number, row: number, cols = MAX_GRID_COLS, rows = MAX_GRID_ROWS): boolean {
+  return col >= 0 && col < cols && row >= 0 && row < rows;
 }
 
 function getAdjustedDistribution(
   stratum: StratumId,
+  subLevel: SubLevel,
   persistent: PersistentState
 ): Record<DistributionBlock, number> {
   const base = STRATA[stratum].distribution;
-  const oreBonus = 0.04 * persistent.upgrades.N12;
-  const geodeMult = 1 + 0.5 * persistent.upgrades.N13;
-  const geode = Math.min(0.14, base.geode * geodeMult);
-  const ore = Math.min(0.4, base.ore + oreBonus);
-  const volatile = base.volatile;
-  const unstable = base.unstable;
-  const rock = Math.max(0.15, 1 - ore - volatile - geode - unstable);
+  const mod = getSubLevelModifier(stratum, subLevel);
+  const oreBonus = 0.02 * persistent.upgrades.N12;
+  const geodeMult = 1 + 0.35 * persistent.upgrades.N13;
+  const geode = Math.min(0.16, (base.geode + mod.geodeDelta) * geodeMult);
+  const ore = Math.min(0.42, base.ore + mod.oreDelta + oreBonus);
+  const volatile = Math.min(0.22, base.volatile + mod.volatileDelta);
+  const unstable = Math.min(0.24, base.unstable + mod.unstableDelta);
+  const rock = Math.max(0.14, 1 - ore - volatile - geode - unstable);
   const sum = rock + ore + volatile + geode + unstable;
   return {
     rock: rock / sum,
@@ -82,21 +107,31 @@ export function assignSweetSpots(tiles: Tile[], count: number, prng: PRNG): void
 export function generateBoard(
   stratum: StratumId,
   persistent: PersistentState,
-  prng: PRNG
-): { tiles: Tile[]; totalBreakable: number; coreHp: number; anchorsAlive: number } {
-  const dist = getAdjustedDistribution(stratum, persistent);
+  prng: PRNG,
+  subLevel: SubLevel = 1
+): {
+  tiles: Tile[];
+  cols: number;
+  rows: number;
+  totalBreakable: number;
+  coreHp: number;
+  anchorsAlive: number;
+} {
+  const isFinalSanctuary = stratum === 5 && subLevel === 3;
+  const { cols, rows } = getGridDimensionsForState(persistent, stratum);
+  const dist = getAdjustedDistribution(stratum, subLevel, persistent);
   const tiles: Tile[] = [];
   let totalBreakable = 0;
   let anchorsAlive = 0;
 
-  for (let row = 0; row < GRID_ROWS; row++) {
-    for (let col = 0; col < GRID_COLS; col++) {
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
       let type: BlockType;
-      if (stratum === 4 && isSanctuaryCell(col, row)) {
-        if (isAnchorCell(col, row)) {
+      if (isFinalSanctuary && isSanctuaryCell(col, row, cols, rows)) {
+        if (isAnchorCell(col, row, cols, rows)) {
           type = 'anchor';
           anchorsAlive++;
-        } else if (isCoreCell(col, row)) {
+        } else if (isCoreCell(col, row, cols, rows)) {
           type = 'core';
         } else {
           type = (col + row) % 2 === 0 ? 'ore' : 'volatile';
@@ -105,7 +140,7 @@ export function generateBoard(
         type = rollBlockType(dist, prng);
       }
 
-      const hp = blockMaxHp(stratum, type);
+      const hp = blockMaxHp(stratum, type, subLevel);
       if (type !== 'empty' && type !== 'core' && type !== 'anchor') {
         totalBreakable++;
       }
@@ -118,16 +153,20 @@ export function generateBoard(
         detonating: false,
         sweetSpot: false,
         hitCount: 0,
+        variant: prng.int(0, 2) as 0 | 1 | 2,
       });
     }
   }
 
-  assignSweetSpots(tiles, 3, prng);
+  const sweetCount = Math.max(2, Math.round((cols * rows) / 60));
+  assignSweetSpots(tiles, sweetCount, prng);
 
   return {
     tiles,
+    cols,
+    rows,
     totalBreakable,
-    coreHp: stratum === 4 ? CORE_MAX_HP : 0,
+    coreHp: isFinalSanctuary ? CORE_MAX_HP : 0,
     anchorsAlive,
   };
 }

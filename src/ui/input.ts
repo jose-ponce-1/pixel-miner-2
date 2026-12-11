@@ -5,7 +5,9 @@ export interface InputCallbacks {
   onPointerDown: (x: number, y: number) => void;
   onPointerUp: () => void;
   onWheel: (deltaY: number) => void;
-  onKeyDown: (key: string) => void;
+  onKeyDown: (key: string) => boolean | void;
+  onVisibilityHidden?: () => void;
+  onVisibilityChange?: (hidden: boolean) => void;
 }
 
 export function attachInput(viewport: PixelViewport, callbacks: InputCallbacks): () => void {
@@ -37,10 +39,26 @@ export function attachInput(viewport: PixelViewport, callbacks: InputCallbacks):
 
   const handleKeyDown = (e: KeyboardEvent) => {
     if (e.repeat) return;
-    callbacks.onKeyDown(e.key);
+    if (
+      e.target instanceof HTMLElement &&
+      (e.target.closest('dialog[open]') ||
+        e.target.tagName === 'TEXTAREA' ||
+        e.target.tagName === 'INPUT')
+    ) {
+      return;
+    }
+    if (callbacks.onKeyDown(e.key) === true) {
+      e.preventDefault();
+    }
   };
 
   const handleResize = () => viewport.resize();
+  const handleVisibilityChange = () => {
+    callbacks.onVisibilityChange?.(document.hidden);
+    if (document.hidden) {
+      callbacks.onVisibilityHidden?.();
+    }
+  };
 
   canvas.addEventListener('pointermove', handlePointerMove);
   canvas.addEventListener('pointerdown', handlePointerDown);
@@ -50,6 +68,7 @@ export function attachInput(viewport: PixelViewport, callbacks: InputCallbacks):
   window.addEventListener('keydown', handleKeyDown);
   window.addEventListener('resize', handleResize);
   document.addEventListener('fullscreenchange', handleResize);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
 
   return () => {
     canvas.removeEventListener('pointermove', handlePointerMove);
@@ -60,5 +79,6 @@ export function attachInput(viewport: PixelViewport, callbacks: InputCallbacks):
     window.removeEventListener('keydown', handleKeyDown);
     window.removeEventListener('resize', handleResize);
     document.removeEventListener('fullscreenchange', handleResize);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
   };
 }
